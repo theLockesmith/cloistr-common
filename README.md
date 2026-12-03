@@ -234,6 +234,42 @@ Only `bunker://` URLs are accepted (not NIP-05 names or `nostrconnect://`). A
 bunker that answers with an `auth_url` challenge makes the call fail with that
 URL in the error; a backend cannot open it for the user.
 
+### buildinfo
+
+Serves `GET /version.json` with the build a Go service is running, so a deploy
+can be proven: `{"commit","ref","pipeline","builtAt"}`, the same shape as
+cloistr-space's `scripts/buildVersion.ts`, sent with `Cache-Control: no-store`.
+Anything the build did not provide is reported as `unknown`, never guessed.
+
+Three changes per service:
+
+```go
+// 1. Mount the handler.
+mux.Handle("/version.json", buildinfo.Handler()) // import ".../cloistr-common/buildinfo"
+```
+
+```dockerfile
+# 2. Dockerfile, in the Go builder stage: accept the CI values and link them in.
+#    -require makes the build FAIL when the commit is unknown. Assign LDF first:
+#    a failing $(...) inside the go build arguments would not stop the shell.
+ARG CI_COMMIT_SHA CI_COMMIT_REF_NAME CI_PIPELINE_ID
+RUN LDF=$(go run git.aegis-hq.xyz/coldforge/cloistr-common/buildinfo/ldflags -require) && \
+    CGO_ENABLED=0 go build -ldflags "-s -w $LDF" -o /server ./cmd/server
+```
+
+```yaml
+# 3. .gitlab-ci.yml: the shared kaniko template does not pass CI variables into
+#    the image build, so pass them on the build job.
+build:
+  extends: .kaniko-build
+  variables:
+    KANIKO_EXTRA_FLAGS: "--build-arg CI_COMMIT_SHA=$CI_COMMIT_SHA --build-arg CI_COMMIT_REF_NAME=$CI_COMMIT_REF_NAME --build-arg CI_PIPELINE_ID=$CI_PIPELINE_ID"
+```
+
+Write the `-X` flags by hand only if you must: Go silently ignores `-X` on a
+misspelled variable. `buildinfo.Check()` returns an error when the running
+binary does not know its commit, for services that also want to refuse to start.
+
 ## License
 
 AGPL-3.0
