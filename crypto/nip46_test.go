@@ -463,6 +463,8 @@ func TestNIP46Signer_BunkerErrorsOmitSecret(t *testing.T) {
 	}{
 		{"refusal", nip46.Response{Error: "unknown secret " + secret}, "unknown secret"},
 		{"auth URL", nip46.Response{Result: "auth_url", Error: "https://b.example/auth?secret=" + url.QueryEscape(secret)}, "https://b.example/auth"},
+		{"auth URL lowercase hex", nip46.Response{Result: "auth_url", Error: "https://b.example/auth?secret=tops3cret%2fvalue%20%2b1"}, "https://b.example/auth"},
+		{"auth URL double escape", nip46.Response{Result: "auth_url", Error: "https://b.example/auth?next=" + url.QueryEscape(url.QueryEscape(secret))}, "https://b.example/auth"},
 		{"auth URL path", nip46.Response{Result: "auth_url", Error: "https://b.example/auth/" + url.PathEscape(secret)}, "https://b.example/auth"},
 	}
 	for _, tt := range tests {
@@ -476,11 +478,52 @@ func TestNIP46Signer_BunkerErrorsOmitSecret(t *testing.T) {
 				s.Close()
 			}
 			assertNoLeak(t, err, secret, url.QueryEscape(secret), url.PathEscape(secret), raw)
+			if strings.Contains(err.Error(), "tops3cret") {
+				t.Errorf("error %q contains part of the secret", err)
+			}
 			if !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("error %q lost the bunker's message %q", err, tt.want)
 			}
 		})
 	}
+}
+
+func TestSecretPattern(t *testing.T) {
+	// Every spelling of the secret must go; the text around it must stay.
+	const secret = "a/b c+d%é!"
+	tests := []struct{ name, spelling string }{
+		{"plain", secret},
+		{"query escape", url.QueryEscape(secret)},
+		{"path escape", url.PathEscape(secret)},
+		{"lowercase hex", "a%2fb%20c%2bd%25%c3%a9%21"},
+		{"mixed case hex", "a%2Fb%20c%2bd%25%C3%a9%21"},
+		{"encodeURIComponent", "a%2Fb%20c%2Bd%25%C3%A9!"},
+		{"every byte escaped", "%61%2F%62%20%63%2B%64%25%C3%A9%21"},
+		{"double query escape", url.QueryEscape(url.QueryEscape(secret))},
+		{"double path escape", url.PathEscape(url.PathEscape(secret))},
+		{"double lowercase escape", "a%252fb%2520c%252bd%2525%25c3%25a9%2521"},
+		{"triple escape", url.QueryEscape(url.QueryEscape(url.QueryEscape(secret)))},
+	}
+	re, err := secretPattern(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &NIP46Signer{secret: re}
+			got := s.redact("x=" + tt.spelling + "&y=1 " + tt.spelling + ".")
+			if want := "x=[redacted]&y=1 [redacted]."; got != want {
+				t.Errorf("redact = %q, want %q", got, want)
+			}
+		})
+	}
+	t.Run("other text", func(t *testing.T) {
+		s := &NIP46Signer{secret: re}
+		const msg = "https://b.example/auth?x=a%2Fb&y=100%25"
+		if got := s.redact(msg); got != msg {
+			t.Errorf("redact = %q, want it unchanged", got)
+		}
+	})
 }
 
 func TestNIP46Signer_BunkerErrorWithoutSecretIsUnchanged(t *testing.T) {

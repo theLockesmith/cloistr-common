@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,7 +39,7 @@ type NIP46Signer struct {
 	cancel   context.CancelFunc
 	ready    chan struct{} // closed once any relay has the reply subscription open
 	serial   atomic.Uint64
-	redact   *strings.Replacer // removes the connect secret from bunker messages
+	secret   *regexp.Regexp // matches the connect secret, see redact; nil if there is none
 
 	mu      sync.Mutex
 	waiting map[string]chan nip46.Response
@@ -68,6 +69,10 @@ func ConnectNIP46Signer(ctx context.Context, clientSK, bunkerURL string) (*NIP46
 	if err != nil {
 		return nil, err
 	}
+	secretRE, err := secretPattern(secret)
+	if err != nil {
+		return nil, err
+	}
 	ck, err := nip44.GenerateConversationKey(target, clientSK)
 	if err != nil {
 		return nil, fmt.Errorf("nip46: conversation key: %w", err)
@@ -90,7 +95,7 @@ func ConnectNIP46Signer(ctx context.Context, clientSK, bunkerURL string) (*NIP46
 		cancel:   cancel,
 		ready:    make(chan struct{}),
 		waiting:  map[string]chan nip46.Response{},
-		redact:   secretRedactor(secret),
+		secret:   secretRE,
 	}
 	s.listen(life, clientPK)
 
@@ -131,18 +136,40 @@ func parseBunkerURL(raw string) (target string, relays []string, secret string, 
 	return u.Host, q["relay"], q.Get("secret"), nil
 }
 
-// secretRedactor replaces secret, plain or URL-escaped, with a placeholder. A
-// bunker may repeat the secret it was sent in a refusal or an auth URL.
-func secretRedactor(secret string) *strings.Replacer {
+// secretPattern matches secret in plain text or percent-encoded: any subset of
+// its bytes escaped, hex in either case, escaped any number of times, and a
+// space as "+". It returns nil for an empty secret.
+func secretPattern(secret string) (*regexp.Regexp, error) {
 	if secret == "" {
-		return strings.NewReplacer()
+		return nil, nil
 	}
-	const placeholder = "[redacted]"
-	return strings.NewReplacer(
-		secret, placeholder,
-		url.QueryEscape(secret), placeholder,
-		url.PathEscape(secret), placeholder,
-	)
+	var p strings.Builder
+	for _, r := range secret {
+		c := string(r)
+		p.WriteString("(?:" + regexp.QuoteMeta(c) + "|")
+		for _, b := range []byte(c) {
+			// Escaping again turns each "%" into "%25".
+			fmt.Fprintf(&p, "%%(?:25)*(?i:%02x)", b)
+		}
+		if r == ' ' {
+			p.WriteString(`|\+|%(?:25)*(?i:2b)`)
+		}
+		p.WriteString(")")
+	}
+	re, err := regexp.Compile(p.String())
+	if err != nil { // only for an absurdly long secret; err quotes the pattern
+		return nil, errors.New("nip46: bunker URL secret is too long")
+	}
+	return re, nil
+}
+
+// redact removes the connect secret from a message sent by the bunker, which
+// may repeat it in a refusal or an auth URL.
+func (s *NIP46Signer) redact(msg string) string {
+	if s.secret == nil {
+		return msg
+	}
+	return s.secret.ReplaceAllLiteralString(msg, "[redacted]")
 }
 
 // listen subscribes on each relay separately, so that one relay that never
@@ -244,10 +271,10 @@ func (s *NIP46Signer) rpc(ctx context.Context, method string, params ...string) 
 	select {
 	case resp := <-ch:
 		if resp.Result == "auth_url" {
-			return "", fmt.Errorf("bunker wants the user to authorize this client at %s", s.redact.Replace(resp.Error))
+			return "", fmt.Errorf("bunker wants the user to authorize this client at %s", s.redact(resp.Error))
 		}
 		if resp.Error != "" {
-			return "", fmt.Errorf("bunker refused: %s", s.redact.Replace(resp.Error))
+			return "", fmt.Errorf("bunker refused: %s", s.redact(resp.Error))
 		}
 		return resp.Result, nil
 	case <-ctx.Done():
