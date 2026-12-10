@@ -46,7 +46,7 @@ func DecryptNIP44(ciphertext, recipientSK, senderPK string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("nip44: derive conversation key: %w", err)
 	}
-	plaintext, err := nip44.Decrypt(ciphertext, ck)
+	plaintext, err := decryptNIP44(ciphertext, ck)
 	if err != nil {
 		return "", fmt.Errorf("nip44: decrypt: %w", err)
 	}

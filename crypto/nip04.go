@@ -31,7 +31,7 @@ func DecryptNIP04(ciphertext, recipientSK, senderPK string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("nip04: compute shared secret: %w", err)
 	}
-	plaintext, err := nip04.Decrypt(ciphertext, shared)
+	plaintext, err := decryptNIP04(ciphertext, shared)
 	if err != nil {
 		return "", fmt.Errorf("nip04: decrypt: %w", err)
 	}
