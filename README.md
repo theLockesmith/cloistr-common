@@ -234,6 +234,11 @@ Only `bunker://` URLs are accepted (not NIP-05 names or `nostrconnect://`). A
 bunker that answers with an `auth_url` challenge makes the call fail with that
 URL in the error; a backend cannot open it for the user.
 
+Errors about an invalid bunker URL do not quote any part of it. Where the
+bunker's own refusal or `auth_url` repeats the secret, as plain text or
+percent-encoded, it is replaced with `[redacted]`; other encodings (such as
+base64) are not recognized.
+
 ### buildinfo
 
 Serves `GET /version.json` with the build a Go service is running, so a deploy
