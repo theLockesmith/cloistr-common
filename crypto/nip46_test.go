@@ -3,8 +3,11 @@ package crypto
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +15,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/nbd-wtf/go-nostr"
+	"github.com/nbd-wtf/go-nostr/nip44"
 	"github.com/nbd-wtf/go-nostr/nip46"
 )
 
@@ -180,6 +184,8 @@ type stubBunker struct {
 	secret string
 	// lieAboutPubkey, when set, is what get_public_key answers instead of userPK.
 	lieAboutPubkey string
+	// connectReply, when set, is what connect answers (the request ID is filled in).
+	connectReply *nip46.Response
 }
 
 func newStubBunker(t *testing.T) *stubBunker {
@@ -204,6 +210,17 @@ func newStubBunker(t *testing.T) *stubBunker {
 		req, _, reply, err := signer.HandleRequest(context.Background(), evt)
 		if err != nil {
 			return nil
+		}
+		if req.Method == "connect" && b.connectReply != nil {
+			resp := *b.connectReply
+			resp.ID = req.ID
+			ck, err := nip44.GenerateConversationKey(evt.PubKey, sk)
+			if err != nil {
+				return nil
+			}
+			if reply.Content, err = nip44.Encrypt(resp.String(), ck); err != nil || reply.Sign(sk) != nil {
+				return nil
+			}
 		}
 		if req.Method == "get_public_key" && b.lieAboutPubkey != "" {
 			session, _ := signer.GetSession(evt.PubKey)
@@ -363,5 +380,119 @@ func TestConnectNIP46Signer_BadInput(t *testing.T) {
 				t.Fatal("want error")
 			}
 		})
+	}
+}
+
+// assertNoLeak fails if err is nil or its text contains any of the given values.
+func assertNoLeak(t *testing.T, err error, values ...string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("want error")
+	}
+	for _, v := range values {
+		// %q output escapes control characters, so check that spelling too.
+		quoted := strings.Trim(strconv.Quote(v), `"`)
+		if strings.Contains(err.Error(), v) || strings.Contains(err.Error(), quoted) {
+			t.Errorf("error %q contains %q", err, v)
+		}
+	}
+}
+
+func TestNIP46Signer_URLErrorsOmitInput(t *testing.T) {
+	const secret = "tops3cretvalue"
+	clientSK, _ := mustKeypair(t)
+	_, pk := mustKeypair(t)
+	tests := []struct{ name, url string }{
+		{"malformed escape in host", "bunker://%zz?relay=wss://r.example&secret=" + secret},
+		{"malformed escape in fragment", "bunker://" + pk + "?relay=wss://r.example&secret=" + secret + "#%zz"},
+		{"malformed escape in relay", "bunker://" + pk + "?relay=%zz&secret=" + secret},
+		{"trailing newline", "bunker://" + pk + "?relay=wss://r.example&secret=" + secret + "\n"},
+		{"control character in relay", "bunker://" + pk + "?relay=wss://r.example\x7f&secret=" + secret},
+		{"missing scheme", "://" + pk + "?relay=wss://r.example&secret=" + secret},
+		{"secret as scheme", secret + "://" + pk + "?relay=wss://r.example"},
+		{"missing pubkey", "bunker://?relay=wss://r.example&secret=" + secret},
+		{"missing pubkey and question mark", "bunker://relay=wss://r.example&secret=" + secret},
+		{"secret as pubkey", "bunker://" + secret + "?relay=wss://r.example"},
+		{"secret as port", "bunker://" + pk + ":" + secret + "?relay=wss://r.example"},
+		{"bad pubkey", "bunker://nothex?relay=wss://r.example&secret=" + secret},
+		{"missing relay", "bunker://" + pk + "?secret=" + secret},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, _, err := parseBunkerURL(tt.url)
+			assertNoLeak(t, err, secret, tt.url, pk, "nothex", "r.example")
+
+			s, err := ConnectNIP46Signer(testCtx(t), clientSK, tt.url)
+			if err == nil {
+				s.Close()
+			}
+			assertNoLeak(t, err, secret, tt.url, pk, "nothex", "r.example")
+		})
+	}
+}
+
+// Relay values that parse but cannot be connected to fail at connect instead.
+func TestNIP46Signer_UnusableRelayErrorsOmitInput(t *testing.T) {
+	const secret = "tops3cretvalue"
+	clientSK, _ := mustKeypair(t)
+	_, pk := mustKeypair(t)
+	for _, relay := range []string{"", "not a url", "ws://127.0.0.1:1", "ws://127.0.0.1:1?secret=" + secret} {
+		t.Run(relay, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			raw := "bunker://" + pk + "?relay=" + url.QueryEscape(relay) + "&secret=" + secret
+			s, err := ConnectNIP46Signer(ctx, clientSK, raw)
+			if err == nil {
+				s.Close()
+			}
+			assertNoLeak(t, err, secret, raw)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("error %v does not wrap context.DeadlineExceeded", err)
+			}
+		})
+	}
+}
+
+func TestNIP46Signer_BunkerErrorsOmitSecret(t *testing.T) {
+	const secret = "tops3cret/value +1"
+	clientSK, _ := mustKeypair(t)
+	tests := []struct {
+		name  string
+		reply nip46.Response
+		want  string // the rest of the bunker's message must survive
+	}{
+		{"refusal", nip46.Response{Error: "unknown secret " + secret}, "unknown secret"},
+		{"auth URL", nip46.Response{Result: "auth_url", Error: "https://b.example/auth?secret=" + url.QueryEscape(secret)}, "https://b.example/auth"},
+		{"auth URL path", nip46.Response{Result: "auth_url", Error: "https://b.example/auth/" + url.PathEscape(secret)}, "https://b.example/auth"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := newStubBunker(t)
+			b.secret = secret
+			b.connectReply = &tt.reply
+			raw := b.url(url.QueryEscape(secret))
+			s, err := ConnectNIP46Signer(testCtx(t), clientSK, raw)
+			if err == nil {
+				s.Close()
+			}
+			assertNoLeak(t, err, secret, url.QueryEscape(secret), url.PathEscape(secret), raw)
+			if !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("error %q lost the bunker's message %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestNIP46Signer_BunkerErrorWithoutSecretIsUnchanged(t *testing.T) {
+	b := newStubBunker(t)
+	b.connectReply = &nip46.Response{Error: "not allowed"}
+	clientSK, _ := mustKeypair(t)
+	s, err := ConnectNIP46Signer(testCtx(t), clientSK, b.url(""))
+	if err == nil {
+		s.Close()
+		t.Fatal("want error")
+	}
+	if want := "nip46: connect: bunker refused: not allowed"; err.Error() != want {
+		t.Errorf("error = %q, want %q", err, want)
 	}
 }

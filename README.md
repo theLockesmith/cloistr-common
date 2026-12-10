@@ -232,7 +232,9 @@ signer.Decrypt(ctx, crypto.SchemeNIP44, ciphertext, senderPK)
 
 Only `bunker://` URLs are accepted (not NIP-05 names or `nostrconnect://`). A
 bunker that answers with an `auth_url` challenge makes the call fail with that
-URL in the error; a backend cannot open it for the user.
+URL in the error; a backend cannot open it for the user. Errors never contain
+the bunker URL or its secret; a secret repeated by the bunker is shown as
+`[redacted]`.
 
 ### buildinfo
 

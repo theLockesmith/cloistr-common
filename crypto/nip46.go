@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -37,6 +38,7 @@ type NIP46Signer struct {
 	cancel   context.CancelFunc
 	ready    chan struct{} // closed once any relay has the reply subscription open
 	serial   atomic.Uint64
+	redact   *strings.Replacer // removes the connect secret from bunker messages
 
 	mu      sync.Mutex
 	waiting map[string]chan nip46.Response
@@ -88,6 +90,7 @@ func ConnectNIP46Signer(ctx context.Context, clientSK, bunkerURL string) (*NIP46
 		cancel:   cancel,
 		ready:    make(chan struct{}),
 		waiting:  map[string]chan nip46.Response{},
+		redact:   secretRedactor(secret),
 	}
 	s.listen(life, clientPK)
 
@@ -107,22 +110,39 @@ func ConnectNIP46Signer(ctx context.Context, clientSK, bunkerURL string) (*NIP46
 	return s, nil
 }
 
+// parseBunkerURL returns fixed error texts only: the URL carries a secret, and
+// in a malformed one the secret can be in any part, so nothing from the input
+// (including url.Parse's error, which quotes it) goes into an error.
 func parseBunkerURL(raw string) (target string, relays []string, secret string, err error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", nil, "", fmt.Errorf("nip46: invalid bunker URL: %w", err)
+		return "", nil, "", errors.New("nip46: bunker URL is malformed")
 	}
 	if u.Scheme != "bunker" {
-		return "", nil, "", fmt.Errorf("nip46: bunker URL scheme is %q, must be bunker://", u.Scheme)
+		return "", nil, "", errors.New("nip46: bunker URL scheme must be bunker://")
 	}
 	if !nostr.IsValidPublicKey(u.Host) {
-		return "", nil, "", fmt.Errorf("nip46: bunker URL host %q is not a hex public key", u.Host)
+		return "", nil, "", errors.New("nip46: bunker URL host is not a hex public key")
 	}
 	q := u.Query()
 	if len(q["relay"]) == 0 {
 		return "", nil, "", errors.New("nip46: bunker URL names no relay")
 	}
 	return u.Host, q["relay"], q.Get("secret"), nil
+}
+
+// secretRedactor replaces secret, plain or URL-escaped, with a placeholder. A
+// bunker may repeat the secret it was sent in a refusal or an auth URL.
+func secretRedactor(secret string) *strings.Replacer {
+	if secret == "" {
+		return strings.NewReplacer()
+	}
+	const placeholder = "[redacted]"
+	return strings.NewReplacer(
+		secret, placeholder,
+		url.QueryEscape(secret), placeholder,
+		url.PathEscape(secret), placeholder,
+	)
 }
 
 // listen subscribes on each relay separately, so that one relay that never
@@ -224,10 +244,10 @@ func (s *NIP46Signer) rpc(ctx context.Context, method string, params ...string) 
 	select {
 	case resp := <-ch:
 		if resp.Result == "auth_url" {
-			return "", fmt.Errorf("bunker wants the user to authorize this client at %s", resp.Error)
+			return "", fmt.Errorf("bunker wants the user to authorize this client at %s", s.redact.Replace(resp.Error))
 		}
 		if resp.Error != "" {
-			return "", fmt.Errorf("bunker refused: %s", resp.Error)
+			return "", fmt.Errorf("bunker refused: %s", s.redact.Replace(resp.Error))
 		}
 		return resp.Result, nil
 	case <-ctx.Done():
