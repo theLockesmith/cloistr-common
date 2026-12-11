@@ -42,4 +42,4 @@ require (
 // cloistr/v0.52.3) carries input validation and race fixes not yet in a
 // v0.52.x upstream release. This replace applies to this module's own builds
 // and tests only: services must add the same line to their go.mod.
-replace github.com/nbd-wtf/go-nostr => git.aegis-hq.xyz/coldforge/go-nostr v0.52.3-cloistr.4
+replace github.com/nbd-wtf/go-nostr => git.aegis-hq.xyz/coldforge/go-nostr v0.52.3-cloistr.5
