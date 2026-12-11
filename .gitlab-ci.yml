@@ -14,3 +14,17 @@ test:
 
 lint:
   extends: [.go-lint, .cloistr-rules]
+
+# The crypto package must not depend on our go-nostr fork to stay safe on
+# invalid input: services may build it against upstream go-nostr. This job
+# drops the replace and runs the crypto tests against upstream.
+test:upstream-go-nostr:
+  extends: [.go-test, .cloistr-rules]
+  variables:
+    GOFLAGS: "-mod=mod"
+  script:
+    - go mod edit -dropreplace=github.com/nbd-wtf/go-nostr
+    - retry_cmd go mod download github.com/nbd-wtf/go-nostr
+    - go list -m github.com/nbd-wtf/go-nostr
+    - test -z "$(go list -m -f '{{.Replace}}' github.com/nbd-wtf/go-nostr | grep -v '<nil>')"
+    - go test -race -timeout "${GO_TEST_TIMEOUT}" -count=1 ./crypto/...
