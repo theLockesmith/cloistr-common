@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -201,13 +202,21 @@ func (s *NIP46Signer) listen(ctx context.Context, clientPK string) {
 	}
 }
 
+// deliver hands a reply to the call that waits for it. An event it
+// cannot handle is dropped; the cause is logged by type only, as it may quote
+// the event.
 func (s *NIP46Signer) deliver(evt *nostr.Event) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("nip46: dropped an event that could not be handled (%T)", r)
+		}
+	}()
 	if evt.Kind != nostr.KindNostrConnect || evt.PubKey != s.target {
 		return
 	}
-	plain, err := nip44.Decrypt(evt.Content, s.ck)
+	plain, err := decryptNIP44(evt.Content, s.ck)
 	if err != nil {
-		if plain, err = nip04.Decrypt(evt.Content, s.shared); err != nil {
+		if plain, err = decryptNIP04(evt.Content, s.shared); err != nil {
 			return
 		}
 	}

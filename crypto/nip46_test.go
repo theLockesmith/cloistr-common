@@ -186,6 +186,8 @@ type stubBunker struct {
 	lieAboutPubkey string
 	// connectReply, when set, is what connect answers (the request ID is filled in).
 	connectReply *nip46.Response
+	// before, when set, lists contents to send, signed by the bunker, ahead of every reply.
+	before []string
 }
 
 func newStubBunker(t *testing.T) *stubBunker {
@@ -229,7 +231,15 @@ func newStubBunker(t *testing.T) *stubBunker {
 				return nil
 			}
 		}
-		return []*nostr.Event{&reply}
+		var out []*nostr.Event
+		for _, content := range b.before {
+			e := nostr.Event{Kind: nostr.KindNostrConnect, CreatedAt: nostr.Now(), Tags: reply.Tags, Content: content}
+			if e.Sign(sk) != nil {
+				return nil
+			}
+			out = append(out, &e)
+		}
+		return append(out, &reply)
 	}
 	return b
 }

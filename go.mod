@@ -37,3 +37,9 @@ require (
 	golang.org/x/net v0.50.0 // indirect
 	golang.org/x/sys v0.41.0 // indirect
 )
+
+// Our fork of go-nostr (git.aegis-hq.xyz/coldforge/go-nostr, branch
+// cloistr/v0.52.3) carries input validation and race fixes not yet in a
+// v0.52.x upstream release. This replace applies to this module's own builds
+// and tests only: services must add the same line to their go.mod.
+replace github.com/nbd-wtf/go-nostr => git.aegis-hq.xyz/coldforge/go-nostr v0.52.3-cloistr.3
